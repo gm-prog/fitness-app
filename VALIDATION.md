@@ -8,7 +8,16 @@ This document guides you through validating the entire fitness app system locall
 - [ ] All environment variables are set (.env files in place)
 - [ ] Backend dependencies installed: `cd backend && npm install`
 - [ ] Frontend dependencies installed: `npm install`
-- [ ] Google Gemini API key is valid and has quota
+- [ ] Ollama is running and `qwen3:4b-instruct` is installed (`ollama list`)
+
+If needed, install Ollama from [ollama.com/download/windows](https://ollama.com/download/windows), then run:
+
+```bash
+ollama pull qwen3:4b-instruct
+ollama run qwen3:4b-instruct
+```
+
+Local Ollama inference does not require a Hugging Face API key.
 
 ## Step 1: Start Backend
 
@@ -332,7 +341,7 @@ If any checkpoint fails, check:
 4. **MongoDB** - Check if data is being saved: `mongosh` commands
 5. **Environment variables** - Verify .env files are correct
 6. **Ports** - Ensure 3000 and 5173 are not in use
-7. **API key** - Verify Google Gemini API key is valid
+7. **Ollama** - Confirm the app is running, `OLLAMA_BASE_URL` is reachable, and the configured model is installed
 
 ## Performance Validation
 

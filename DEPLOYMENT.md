@@ -1,6 +1,6 @@
 # Deployment Guide
 
-This guide covers deploying the fitness app to production.
+This guide covers deploying the fitness app to production. AI generation now uses a local Ollama HTTP API. The default `http://127.0.0.1:11434` works only when Ollama runs in the same host/network namespace as the backend. For a remote backend, install and operate Ollama on that backend host or configure an appropriately secured reachable Ollama URL; do not expose Ollama's API publicly without network controls. Many managed hosting plans do not support running local models, so verify the deployment environment before proceeding.
 
 ## Pre-Deployment Checklist
 
@@ -10,7 +10,7 @@ This guide covers deploying the fitness app to production.
 - [ ] CORS origins restricted to production domains
 - [ ] JWT_SECRET is a long, random, secure string
 - [ ] MONGO_URI points to production database
-- [ ] GOOGLE_API_KEY is valid and has sufficient quota
+- [ ] Ollama is running and the configured model is installed and reachable from the backend
 - [ ] Rate limiting is enabled
 - [ ] Database backups are configured
 - [ ] Monitoring/logging is set up
@@ -26,7 +26,7 @@ The app consists of two services:
 
 2. **Backend (Node.js + Express)**
    - API server hosting (Render, Railway, Heroku, etc.)
-   - Environment: MongoDB URI, Google API key, JWT secret, CORS origins
+   - Environment: MongoDB URI, Ollama URL/model, JWT secret, CORS origins
 
 ## Option 1: Vercel (Frontend) + Render (Backend)
 
@@ -61,7 +61,9 @@ cd backend && npm install && cd ..
    - `PORT`: `3000`
    - `NODE_ENV`: `production`
    - `MONGO_URI`: Your MongoDB Atlas connection string
-   - `GOOGLE_API_KEY`: Your Google API key
+   - `OLLAMA_BASE_URL`: Ollama API reachable from the backend (default: `http://127.0.0.1:11434`)
+   - `OLLAMA_MODEL`: Installed model (default: `qwen3:4b-instruct`)
+   - `OLLAMA_NUM_PREDICT`, `OLLAMA_TEMPERATURE`, `OLLAMA_TIMEOUT_MS`: Optional generation settings
    - `JWT_SECRET`: Generate a random string: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
    - `JWT_EXPIRY`: `7d`
    - `ALLOWED_ORIGINS`: Your frontend URL(s)
@@ -252,7 +254,11 @@ Make sure to set these in your production environment:
 PORT=3000
 NODE_ENV=production
 MONGO_URI=mongodb+srv://username:password@cluster.mongodb.net/fitness-app
-GOOGLE_API_KEY=your_production_api_key
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=qwen3:4b-instruct
+OLLAMA_NUM_PREDICT=2000
+OLLAMA_TEMPERATURE=0.7
+OLLAMA_TIMEOUT_MS=180000
 JWT_SECRET=your_long_random_secure_string_here
 JWT_EXPIRY=7d
 ALLOWED_ORIGINS=https://your-domain.com,https://www.your-domain.com
@@ -298,7 +304,13 @@ Consider adding:
 - Check logs: `pm2 logs`
 - Verify environment variables
 - Check database connection
-- Check API key validity
+- Check that Ollama is reachable from the backend host and that `OLLAMA_MODEL` has been pulled there
+
+### Ollama generation unavailable
+
+- Confirm `OLLAMA_BASE_URL` is reachable from the backend process; `127.0.0.1` refers to the backend host/container, not your workstation.
+- Install the configured model on the Ollama host with `ollama pull qwen3:4b-instruct`.
+- Do not expose Ollama's local API publicly without authentication/network controls.
 
 ### CORS errors
 

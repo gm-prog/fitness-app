@@ -11,9 +11,6 @@ const { handleError } = require("./utils/errorHandler");
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const MONGO_URI = process.env.MONGO_URI;
-const HUGGINGFACE_API_KEY = process.env.HUGGINGFACE_API_KEY;
-const HF_MODEL = process.env.HF_MODEL || "Qwen/Qwen3-4B-Instruct-2507";
-const HF_PROVIDER = process.env.HF_PROVIDER || "auto";
 const NODE_ENV = process.env.NODE_ENV || "development";
 
 if (!MONGO_URI) {
@@ -21,17 +18,8 @@ if (!MONGO_URI) {
   process.exit(1);
 }
 
-if (!HUGGINGFACE_API_KEY) {
-  logger.error(
-    "HUGGINGFACE_API_KEY is required. Add it to your backend .env file. Create a token at https://huggingface.co/settings/tokens"
-  );
-  process.exit(1);
-}
-
-// Loaded only after configuration is validated, so startup failures report the
-// missing variable cleanly instead of surfacing a router-level stack trace.
-// Router modules also validate their own settings (e.g. HF_MAX_TOKENS), so a
-// misconfiguration is reported as a one-line error rather than a stack trace.
+// Loaded only after required server configuration is validated. The AI router
+// validates local Ollama settings but does not make a network request at startup.
 let authRouter;
 let profileRouter;
 let aiRouter;
@@ -54,10 +42,8 @@ logger.info("Server Configuration", {
   port: PORT,
   env: NODE_ENV,
   allowedOrigins,
-  aiProvider: "huggingface",
-  hfModel: HF_MODEL,
-  hfProvider: HF_PROVIDER,
-  // the API key itself is never logged
+  aiProvider: "ollama",
+  // Ollama configuration values and prompts are intentionally not logged.
 });
 
 const corsOptions = {

@@ -8,7 +8,7 @@ This project is designed to help users:
 
 - create a personal fitness profile
 - enter their health, goal, and lifestyle information
-- generate a customized health plan using Google Gemini AI
+- generate a customized health plan using a locally running Ollama model
 - securely save and retrieve their plans
 - access protected routes only when authenticated
 
@@ -27,7 +27,7 @@ This project is designed to help users:
 - Express
 - MongoDB with Mongoose
 - JWT authentication
-- Google Generative AI
+- Ollama local HTTP API (native Node.js `fetch`)
 - Rate limiting and CORS protections
 
 ## Project Structure
@@ -96,11 +96,24 @@ Edit `backend/.env`:
 PORT=3000
 NODE_ENV=development
 MONGO_URI=mongodb://localhost:27017/fitness-app
-GOOGLE_API_KEY=your_google_gemini_api_key_here
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=qwen3:4b-instruct
+OLLAMA_NUM_PREDICT=2000
+OLLAMA_TEMPERATURE=0.7
+OLLAMA_TIMEOUT_MS=180000
 JWT_SECRET=your_super_secret_jwt_key
 JWT_EXPIRY=7d
 ALLOWED_ORIGINS=http://localhost:5173,http://localhost:3000
 ```
+
+Local Ollama inference does **not** require a Hugging Face API key. Install Ollama from [ollama.com/download/windows](https://ollama.com/download/windows), then run:
+
+```bash
+ollama pull qwen3:4b-instruct
+ollama run qwen3:4b-instruct
+```
+
+Keep Ollama running while using AI generation. `OLLAMA_BASE_URL` should point to an Ollama API reachable from the backend process.
 
 ### 3. Start MongoDB
 
@@ -183,7 +196,7 @@ Before production deployment:
 - restrict CORS to production domains only
 - use a secure JWT secret
 - ensure MongoDB Atlas or managed Mongo is configured
-- verify Gemini API access and quotas
+- ensure Ollama is running and the configured model is installed and reachable from the backend
 - protect AI routes behind authentication and rate limits
 - consider using a separate backend host and frontend host
 - enable monitoring and error tracking

@@ -5,7 +5,10 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
   },
   "keywords": [],
   "author": "",
@@ -13,7 +16,6 @@
   "type": "commonjs",
   "description": "Fitness app backend API and AI generation service",
   "dependencies": {
-    "@huggingface/inference": "^3.15.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

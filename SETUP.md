@@ -4,9 +4,9 @@ This guide will help you set up and run the fitness app locally for development 
 
 ## Prerequisites
 
-- Node.js 16+ and npm
+- Node.js 18+ and npm (the backend uses Node's native `fetch`)
 - MongoDB (local or Atlas account)
-- Google Gemini API key
+- [Ollama for Windows](https://ollama.com/download/windows) installed locally
 
 ## Step 1: Clone and Install Dependencies
 
@@ -81,18 +81,26 @@ Edit `backend/.env`:
 PORT=3000
 NODE_ENV=development
 MONGO_URI=mongodb://localhost:27017/fitness-app
-GOOGLE_API_KEY=your_actual_api_key_here
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=qwen3:4b-instruct
+OLLAMA_NUM_PREDICT=2000
+OLLAMA_TEMPERATURE=0.7
+OLLAMA_TIMEOUT_MS=180000
 JWT_SECRET=your_super_secret_jwt_key_change_this_in_production
 JWT_EXPIRY=7d
 ALLOWED_ORIGINS=http://localhost:5173,http://localhost:3000
 ```
 
-### Get Google Gemini API Key
+### Install and test Ollama
 
-1. Go to https://aistudio.google.com/
-2. Click "Get API Key"
-3. Create a new API key
-4. Copy and paste it into `backend/.env` as `GOOGLE_API_KEY`
+Local Ollama inference does **not** require a Hugging Face API key. Install Ollama from [https://ollama.com/download/windows](https://ollama.com/download/windows), then open a terminal and run:
+
+```bash
+ollama pull qwen3:4b-instruct
+ollama run qwen3:4b-instruct
+```
+
+The `ollama run` command should open a local chat session. Exit it with `/bye`. Keep the Ollama application running while generating plans. The backend does not check Ollama at startup; it reports an actionable error if a generation request cannot reach Ollama or the model is missing.
 
 ## Step 4: Start the Backend
 
@@ -164,7 +172,7 @@ VITE v6.0.11  ready in 123 ms
 
 1. Fill in the profile form with your health data
 2. Click "Generate Health Plan"
-3. Wait for the AI to generate your plan (30-60 seconds)
+3. Wait for local Ollama to generate all five plan sections; duration depends on your computer and can take several minutes
 4. You should see the generated health plan in the dashboard
 
 ### 6.3 Test Plan Retrieval
@@ -222,13 +230,17 @@ exit
 - Start MongoDB: `brew services start mongodb-community` or `sudo systemctl start mongodb`
 - If using Atlas, check your connection string is correct
 
-### Google API Key Error
+### Ollama is unavailable or the model is missing
 
-**Error:** `GOOGLE_API_KEY is required`
+**Unavailable error:** `Ollama is unavailable. Start the Ollama application...`
 
 **Solution:**
-- Get your API key from https://aistudio.google.com/
-- Add it to `backend/.env` as `GOOGLE_API_KEY`
+- Start the Ollama application and confirm its local API is reachable at `http://127.0.0.1:11434`.
+- Check installed models with `ollama list`.
+- Install the configured default model with `ollama pull qwen3:4b-instruct`.
+- If generation times out on your hardware, increase `OLLAMA_TIMEOUT_MS` in `backend/.env` (default: `180000`).
+
+No Hugging Face API key is used or required.
 
 ### Port Already in Use
 

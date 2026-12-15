@@ -1,11 +1,8 @@
 // backend/routers/ai.js
 //
-// AI generation router — Hugging Face Inference Providers
-// (@huggingface/inference, InferenceClient) using HUGGINGFACE_API_KEY.
-//
-// Architecture preserved from feature/auth-and-persistence:
-//   authMiddleware + HealthPlan persistence + POST /ai/generate,
-//   GET /ai/plans, GET /ai/plans/:id, DELETE /ai/plans/:id
+// AI generation router — local Ollama HTTP API. The protected generation
+// route, five sequential sections, HealthPlan persistence, and plan-history
+// routes are kept intact.
 
 // Load .env from an explicit absolute path (the backend directory) so the
 // configuration is found regardless of the working directory the process was
@@ -13,7 +10,6 @@
 require("dotenv").config({ path: require("path").resolve(__dirname, "..", ".env") });
 
 const express = require("express");
-const { InferenceClient } = require("@huggingface/inference");
 const HealthPlan = require("../models/HealthPlan");
 const { authMiddleware } = require("../middleware/auth");
 const logger = require("../utils/logger");
@@ -21,25 +17,11 @@ const logger = require("../utils/logger");
 const router = express.Router();
 
 // ---------------------------------------------------------------------------
-// Configuration
+// Local Ollama configuration (no network request is made during startup).
 // ---------------------------------------------------------------------------
-const HF_API_KEY = process.env.HUGGINGFACE_API_KEY;
+const DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434";
+const DEFAULT_OLLAMA_MODEL = "qwen3:4b-instruct";
 
-// Model is configurable. It MUST list at least one Inference Provider on its
-// Hugging Face model page, otherwise every request fails with
-// "We have not been able to find inference provider information for model ...".
-// Verified default: Qwen/Qwen3-4B-Instruct-2507 is served by Nscale
-// (text-generation). Check the "Inference Providers" section of a model page
-// before switching.
-const HF_MODEL = (process.env.HF_MODEL || "Qwen/Qwen3-4B-Instruct-2507").trim();
-
-// "auto" asks Hugging Face to pick an available provider for the model. Because
-// Nscale is the only provider currently serving the default model, "auto"
-// resolves to it. Set HF_PROVIDER=nscale to pin it explicitly.
-const HF_PROVIDER = (process.env.HF_PROVIDER || "auto").trim();
-
-// Numeric settings are validated so a typo fails loudly at startup instead of
-// silently becoming NaN and being sent to the API.
 const readNumberSetting = (name, fallback, { min, max, integer }) => {
   const raw = process.env[name];
 
@@ -48,57 +30,221 @@ const readNumberSetting = (name, fallback, { min, max, integer }) => {
   }
 
   const trimmed = String(raw).trim();
+  const validNumber = integer
+    ? /^[+-]?\d+$/.test(trimmed)
+    : /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed);
 
-  if (integer ? !/^-?\d+$/.test(trimmed) : !/^-?\d+(\.\d+)?$/.test(trimmed)) {
+  if (!validNumber) {
     throw new Error(
-      `${name} must be ${integer ? "a whole number" : "a number"}. Received "${raw}". ` +
-        `Set a valid value in backend/.env or remove it to use the default (${fallback}).`
+      `${name} must be ${integer ? "a whole number" : "a number"} between ${min} and ${max}.`
     );
   }
 
-  const value = integer ? Number.parseInt(trimmed, 10) : Number.parseFloat(trimmed);
-
-  if (!Number.isFinite(value)) {
-    throw new Error(
-      `${name} must be a finite number. Received "${raw}". Remove it to use the default (${fallback}).`
-    );
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || (integer && !Number.isSafeInteger(value))) {
+    throw new Error(`${name} must be a finite ${integer ? "whole number" : "number"}.`);
   }
 
   if (value < min || value > max) {
-    throw new Error(
-      `${name} must be between ${min} and ${max}. Received ${value}. ` +
-        `Remove it to use the default (${fallback}).`
-    );
+    throw new Error(`${name} must be between ${min} and ${max}.`);
   }
 
   return value;
 };
 
-const HF_MAX_TOKENS = readNumberSetting("HF_MAX_TOKENS", 2000, {
+const normalizeBaseUrl = (value) => {
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error("OLLAMA_BASE_URL must be a valid HTTP or HTTPS URL.");
+  }
+
+  if (
+    !["http:", "https:"].includes(parsed.protocol) ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error(
+      "OLLAMA_BASE_URL must be an HTTP or HTTPS URL without credentials, query parameters, or a fragment."
+    );
+  }
+
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+};
+
+const OLLAMA_BASE_URL = normalizeBaseUrl(
+  (process.env.OLLAMA_BASE_URL || DEFAULT_OLLAMA_BASE_URL).trim()
+);
+const OLLAMA_MODEL = (process.env.OLLAMA_MODEL || DEFAULT_OLLAMA_MODEL).trim();
+if (!OLLAMA_MODEL) {
+  throw new Error("OLLAMA_MODEL must not be empty.");
+}
+
+const OLLAMA_NUM_PREDICT = readNumberSetting("OLLAMA_NUM_PREDICT", 2000, {
   min: 1,
-  max: 8192,
+  max: 131072,
   integer: true,
 });
-const HF_TEMPERATURE = readNumberSetting("HF_TEMPERATURE", 0.7, { min: 0, max: 2 });
-
-// Sampling defaults follow the Qwen3 model card (temperature 0.7, top_p 0.8).
-const HF_TOP_P = 0.8;
-
+const OLLAMA_TEMPERATURE = readNumberSetting("OLLAMA_TEMPERATURE", 0.7, {
+  min: 0,
+  max: 2,
+});
+const OLLAMA_TIMEOUT_MS = readNumberSetting("OLLAMA_TIMEOUT_MS", 180000, {
+  min: 1,
+  max: 900000,
+  integer: true,
+});
+const OLLAMA_TOP_P = 0.8;
 const MAX_PROMPT_LENGTH = 20000;
 
-// Never log or return the key itself.
-if (!HF_API_KEY) {
-  throw new Error(
-    "HUGGINGFACE_API_KEY is required. Add it to backend/.env (e.g. HUGGINGFACE_API_KEY=hf_your_token) and restart the server."
+class OllamaRequestError extends Error {
+  constructor(statusCode, code, message) {
+    super(message);
+    this.name = "OllamaRequestError";
+    this.statusCode = statusCode;
+    this.code = code;
+    this.publicMessage = message;
+  }
+}
+
+function timeoutError() {
+  return new OllamaRequestError(
+    504,
+    "OLLAMA_TIMEOUT",
+    `Ollama did not finish within ${OLLAMA_TIMEOUT_MS} ms. Increase OLLAMA_TIMEOUT_MS or retry with a smaller profile.`
   );
 }
 
-const client = new InferenceClient(HF_API_KEY);
+function connectionError() {
+  return new OllamaRequestError(
+    503,
+    "OLLAMA_UNAVAILABLE",
+    "Ollama is unavailable. Start the Ollama application and confirm its local API is running, then retry."
+  );
+}
 
-logger.info("Hugging Face inference configured", {
-  model: HF_MODEL,
-  provider: HF_PROVIDER,
-  maxTokens: HF_MAX_TOKENS,
+function interruptedRequestError(error, controller, didTimeout) {
+  if (didTimeout || controller.signal.aborted || error?.name === "AbortError" || error?.name === "TimeoutError") {
+    return timeoutError();
+  }
+
+  return connectionError();
+}
+
+async function generateWithOllama(messages) {
+  const controller = new AbortController();
+  let didTimeout = false;
+  const requestBody = JSON.stringify({
+    model: OLLAMA_MODEL,
+    messages,
+    stream: false,
+    options: {
+      temperature: OLLAMA_TEMPERATURE,
+      top_p: OLLAMA_TOP_P,
+      num_predict: OLLAMA_NUM_PREDICT,
+    },
+  });
+  const timeout = setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, OLLAMA_TIMEOUT_MS);
+
+  try {
+    let response;
+    try {
+      response = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: requestBody,
+        signal: controller.signal,
+      });
+    } catch (error) {
+      throw interruptedRequestError(error, controller, didTimeout);
+    }
+
+    let responseText;
+    try {
+      responseText = await response.text();
+    } catch (error) {
+      throw interruptedRequestError(error, controller, didTimeout);
+    }
+
+    if (didTimeout || controller.signal.aborted) {
+      throw timeoutError();
+    }
+
+    let payload;
+    try {
+      payload = JSON.parse(responseText);
+    } catch {
+      payload = null;
+    }
+
+    if (!response.ok) {
+      const upstreamError = typeof payload?.error === "string" ? payload.error : "";
+      if (/model.*not found/i.test(upstreamError)) {
+        throw new OllamaRequestError(
+          503,
+          "OLLAMA_MODEL_NOT_FOUND",
+          `Ollama model "${OLLAMA_MODEL}" is not installed. Run: ollama pull ${OLLAMA_MODEL}`
+        );
+      }
+
+      if ([408, 504].includes(response.status)) {
+        throw new OllamaRequestError(
+          504,
+          "OLLAMA_TIMEOUT",
+          "Ollama timed out while generating. Increase OLLAMA_TIMEOUT_MS or retry with a smaller profile."
+        );
+      }
+
+      if (response.status >= 500) {
+        throw new OllamaRequestError(
+          503,
+          "OLLAMA_SERVICE_ERROR",
+          "Ollama returned a server error. Check the local Ollama application and retry."
+        );
+      }
+
+      throw new OllamaRequestError(
+        502,
+        "OLLAMA_REQUEST_REJECTED",
+        response.status === 404
+          ? "Ollama returned HTTP 404. Verify OLLAMA_BASE_URL points to the Ollama server."
+          : `Ollama rejected the generation request (HTTP ${response.status}). Check the model and Ollama configuration.`
+      );
+    }
+
+    if (!payload || typeof payload !== "object") {
+      throw new OllamaRequestError(
+        502,
+        "OLLAMA_INVALID_RESPONSE",
+        "Ollama returned malformed JSON. Confirm its /api/chat endpoint is available and retry."
+      );
+    }
+
+    const content = payload.message?.content;
+    if (typeof content !== "string" || !content.trim()) {
+      throw new OllamaRequestError(
+        502,
+        "OLLAMA_EMPTY_RESPONSE",
+        "Ollama returned an empty response. Confirm the selected model supports chat and retry."
+      );
+    }
+
+    return content.trim();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+logger.info("Ollama inference configured", {
+  model: OLLAMA_MODEL,
+  numPredict: OLLAMA_NUM_PREDICT,
+  timeoutMs: OLLAMA_TIMEOUT_MS,
 });
 
 const sectionTitles = [
@@ -142,22 +288,11 @@ const normalizePrompt = (input) => {
   return "";
 };
 
-// Pull the assistant text out of a chat-completion response without assuming
-// any single provider's response shape.
-function extractContent(chatCompletion) {
-  const content = chatCompletion?.choices?.[0]?.message?.content;
-
-  if (typeof content !== "string") {
-    return "";
-  }
-
-  return content.trim();
-}
-
 // Throws on failure — never returns placeholder text that could later be
-// mistaken for a successfully generated section.
+// mistaken for a successfully generated section. Neither the prompt nor raw
+// upstream/network errors are logged or returned to the caller.
 async function generateSectionContent(title, userInput) {
-  logger.info(`Generating health plan section`, { section: title, model: HF_MODEL });
+  logger.info("Generating health plan section", { section: title, model: OLLAMA_MODEL });
 
   const buildPrompt = sectionPrompts[title];
   const prompt = buildPrompt
@@ -165,39 +300,30 @@ async function generateSectionContent(title, userInput) {
     : `Generate a detailed health plan section for "${title}" based on the following user input: ${userInput}`;
 
   try {
-    const chatCompletion = await client.chatCompletion({
-      model: HF_MODEL,
-      provider: HF_PROVIDER,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a certified fitness and nutrition planner. Write clear, actionable, well-structured markdown. Always recommend consulting a qualified medical professional before starting a new program.",
-        },
-        { role: "user", content: prompt },
-      ],
-      max_tokens: HF_MAX_TOKENS,
-      temperature: HF_TEMPERATURE,
-      top_p: HF_TOP_P,
-    });
-
-    const content = extractContent(chatCompletion);
-
-    if (!content) {
-      throw new Error("Inference returned an empty response");
-    }
-
-    return content;
+    return await generateWithOllama([
+      {
+        role: "system",
+        content:
+          "You are a certified fitness and nutrition planner. Write clear, actionable, well-structured markdown. Always recommend consulting a qualified medical professional before starting a new program.",
+      },
+      { role: "user", content: prompt },
+    ]);
   } catch (error) {
-    // Logs the section, model and reason only. Never the API key and never the
-    // personal-profile payload that was sent as the prompt.
-    logger.error("Hugging Face inference failed for section", {
+    const safeError =
+      error instanceof OllamaRequestError
+        ? error
+        : new OllamaRequestError(
+            502,
+            "OLLAMA_INTERNAL_ERROR",
+            "An unexpected error occurred while generating this plan section. Please retry."
+          );
+
+    logger.error("Ollama generation failed for section", {
       section: title,
-      model: HF_MODEL,
-      provider: HF_PROVIDER,
-      reason: error.message,
+      code: safeError.code,
+      statusCode: safeError.statusCode,
     });
-    throw error;
+    throw safeError;
   }
 }
 
@@ -220,31 +346,45 @@ router.post("/generate", authMiddleware, async (req, res) => {
   const sectionResults = [];
   const failures = [];
 
+  // Keep generation sequential. Stop on the first failure so unavailable or
+  // timed-out Ollama requests do not wastefully repeat for later sections.
   for (const title of sectionTitles) {
     try {
       const content = await generateSectionContent(title, prompt);
       sectionContents[SECTION_KEYS[title]] = content;
       sectionResults.push(`**${title}**\n\n${content}`);
     } catch (error) {
-      failures.push({ section: title, reason: error.message });
+      const safeError =
+        error instanceof OllamaRequestError
+          ? error
+          : new OllamaRequestError(
+              502,
+              "OLLAMA_INTERNAL_ERROR",
+              "An unexpected error occurred while generating the health plan. Please retry."
+            );
+      failures.push({ section: title, error: safeError });
+      break;
     }
   }
 
   // A partial or failed generation must never be reported as a successful
   // plan, and must never be persisted.
   if (failures.length > 0) {
+    const failure = failures[0];
     logger.error("Health plan generation failed", {
       requested: sectionTitles.length,
       generated: sectionResults.length,
-      failedSections: failures.map((failure) => failure.section),
+      failedSections: failures.map((item) => item.section),
+      code: failure.error.code,
+      statusCode: failure.error.statusCode,
     });
 
-    return res.status(502).json({
-      error: "AI generation failed. No health plan was saved. Please try again.",
+    return res.status(failure.error.statusCode).json({
+      error: failure.error.publicMessage,
+      code: failure.error.code,
       sectionsRequested: sectionTitles.length,
       sectionsGenerated: sectionResults.length,
-      failedSections: failures.map((failure) => failure.section),
-      details: failures[0].reason,
+      failedSections: failures.map((item) => item.section),
     });
   }
 
