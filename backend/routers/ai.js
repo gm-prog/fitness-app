@@ -419,14 +419,15 @@ router.post("/generate", authMiddleware, async (req, res) => {
       },
     });
   } catch (error) {
+    // Persist only generic error metadata; database messages may include
+    // implementation details or values derived from the generated profile.
     logger.error("Failed to save health plan", {
-      message: error.message,
-      userId: req.userId,
+      name: error.name,
+      code: error.code,
     });
 
     return res.status(500).json({
-      error: "The plan was generated but could not be saved. Please try again.",
-      details: error.message,
+      error: "The plan was generated but could not be saved. Please check the database connection and retry.",
     });
   }
 });

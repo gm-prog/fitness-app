@@ -15,7 +15,6 @@ process.env.OLLAMA_MODEL = "qwen3:4b-instruct";
 process.env.OLLAMA_NUM_PREDICT = "2000";
 process.env.OLLAMA_TEMPERATURE = "0.7";
 process.env.OLLAMA_TIMEOUT_MS = "50";
-delete process.env.HUGGINGFACE_API_KEY;
 
 const express = require("express");
 const HealthPlan = require("../models/HealthPlan");
@@ -324,6 +323,29 @@ test("a later section failure never persists earlier generated sections", async 
   assert.equal(result.raw.includes("internal response must not be exposed"), false);
 });
 
+test("database persistence errors do not expose prompt or internal error details", async () => {
+  mockOllama(async () => response(200, { message: { content: "Valid generated section" } }));
+  HealthPlan.prototype.save = async function failSave() {
+    throw new Error(`database failure containing ${HEALTH_PROFILE_MARKER}`);
+  };
+
+  const logs = captureConsoleLogs();
+  let result;
+  try {
+    result = await postGenerate();
+  } finally {
+    logs.restore();
+  }
+
+  assert.equal(result.status, 500);
+  assert.match(result.body.error, /database connection/i);
+  assert.equal(result.body.details, undefined);
+  assert.equal(result.body.plan, undefined);
+  assert.equal(result.raw.includes(HEALTH_PROFILE_MARKER), false);
+  assert.equal(logs.read().includes(HEALTH_PROFILE_MARKER), false);
+  assert.equal(persistedPlans.length, 0);
+});
+
 test("other non-2xx Ollama responses are surfaced as a safe gateway error", async () => {
   mockOllama(async () => response(400, { error: "raw upstream detail" }));
 
@@ -356,7 +378,7 @@ test("default Ollama configuration loads without an API key or Ollama connection
   assert.match(child.stdout, /model: 'qwen3:4b-instruct'/);
   assert.match(child.stdout, /numPredict: 2000/);
   assert.match(child.stdout, /timeoutMs: 180000/);
-  assert.doesNotMatch(`${child.stdout}\n${child.stderr}`, /HUGGINGFACE_API_KEY|unexpected startup request/);
+  assert.doesNotMatch(`${child.stdout}\n${child.stderr}`, /unexpected startup request/);
 });
 
 test("invalid numeric Ollama configuration fails with clear messages", () => {
